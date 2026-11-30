@@ -1,0 +1,107 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  BgBlur effect plugin for Premiere Pro (Windows, Release x64 only).
+  AE_SDK_ROOT = the SDK folder that contains Headers, Util and Resources.
+  Override with: msbuild BgBlur.vcxproj /p:AE_SDK_ROOT=...
+-->
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{6B1E2C3A-4D5F-4A7B-9C8D-0E1F2A3B4C5D}</ProjectGuid>
+    <RootNamespace>BgBlur</RootNamespace>
+    <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <AE_SDK_ROOT Condition="'$(AE_SDK_ROOT)'==''">C:\Users\HP\Documents\Projects\AfterEffectsSDK\Examples</AE_SDK_ROOT>
+    <!-- ONNX Runtime 1.13.1 headers: must match the onnxruntime.dll that ships with Premiere 2023. -->
+    <ORT_INCLUDE Condition="'$(ORT_INCLUDE)'==''">C:\Users\HP\Documents\Projects\deps\onnxruntime-1.13-headers\include</ORT_INCLUDE>
+    <MODEL_FILE>$(MSBuildProjectDirectory)\models\rvm_mobilenetv3_fp32.onnx</MODEL_FILE>
+  </PropertyGroup>
+
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Label="Configuration">
+    <ConfigurationType>DynamicLibrary</ConfigurationType>
+    <PlatformToolset>v143</PlatformToolset>
+    <CharacterSet>Unicode</CharacterSet>
+    <WholeProgramOptimization>true</WholeProgramOptimization>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+
+  <PropertyGroup>
+    <TargetName>BgBlur</TargetName>
+    <TargetExt>.aex</TargetExt>
+    <OutDir>$(MSBuildProjectDirectory)\build\$(Configuration)\</OutDir>
+    <IntDir>$(MSBuildProjectDirectory)\build\obj\$(Configuration)\</IntDir>
+  </PropertyGroup>
+
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <AdditionalIncludeDirectories>$(MSBuildProjectDirectory)\src;$(ORT_INCLUDE);$(AE_SDK_ROOT)\Headers;$(AE_SDK_ROOT)\Headers\SP;$(AE_SDK_ROOT)\Headers\Win;$(AE_SDK_ROOT)\Resources;$(AE_SDK_ROOT)\Util;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>MSWindows;WIN32;_WINDOWS;NDEBUG;NOMINMAX;_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <!-- Static C++ runtime (/MT): Premiere 2023 loads an old msvcp140.dll (14.00) from its own folder,
+           which crashes code built with a newer compiler (e.g. std::mutex). Static linking avoids it. -->
+      <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
+      <Optimization>MaxSpeed</Optimization>
+      <IntrinsicFunctions>true</IntrinsicFunctions>
+      <FunctionLevelLinking>true</FunctionLevelLinking>
+      <EnableEnhancedInstructionSet>AdvancedVectorExtensions2</EnableEnhancedInstructionSet>
+      <LanguageStandard>stdcpp17</LanguageStandard>
+      <WarningLevel>Level3</WarningLevel>
+      <MultiProcessorCompilation>true</MultiProcessorCompilation>
+      <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
+    </ClCompile>
+    <Link>
+      <SubSystem>Windows</SubSystem>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+      <OptimizeReferences>true</OptimizeReferences>
+      <EnableCOMDATFolding>true</EnableCOMDATFolding>
+      <ImportLibrary>$(IntDir)$(TargetName).lib</ImportLibrary>
+    </Link>
+  </ItemDefinitionGroup>
+
+  <!-- PiPL: preprocess the .r file, convert it with Adobe's PiPLTool, then compile it as a Windows resource. -->
+  <ItemGroup>
+    <CustomBuild Include="src\BgBlurPiPL.r">
+      <Message>Compiling the PiPL</Message>
+      <Command>cl /nologo /I "$(AE_SDK_ROOT)\Headers" /EP "%(FullPath)" &gt; "$(IntDir)%(Filename).rr"
+if errorlevel 1 exit /b 1
+"$(AE_SDK_ROOT)\Resources\PiPLTool.exe" "$(IntDir)%(Filename).rr" "$(IntDir)%(Filename).rrc"
+if errorlevel 1 exit /b 1
+cl /nologo /D "MSWindows" /EP "$(IntDir)%(Filename).rrc" &gt; "$(IntDir)%(Filename).rc"
+</Command>
+      <Outputs>$(IntDir)%(Filename).rc</Outputs>
+    </CustomBuild>
+  </ItemGroup>
+  <ItemGroup>
+    <ResourceCompile Include="$(IntDir)BgBlurPiPL.rc" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ClInclude Include="src\BgBlur.h" />
+    <ClInclude Include="src\ImageOps.h" />
+    <ClInclude Include="src\Log.h" />
+    <ClInclude Include="src\Matting.h" />
+    <ClInclude Include="src\Composite.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="src\BgBlur.cpp" />
+    <ClCompile Include="src\ImageOps.cpp" />
+    <ClCompile Include="src\Matting.cpp" />
+    <ClCompile Include="src\Composite.cpp" />
+  </ItemGroup>
+
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+
+  <!-- After building, put the model in build\Release\BgBlur\ so deploy.ps1 copies it next to BgBlur.aex. -->
+  <Target Name="CopyModel" AfterTargets="Build">
+    <Error Condition="!Exists('$(MODEL_FILE)')" Text="Model missing: $(MODEL_FILE)" />
+    <Copy SourceFiles="$(MODEL_FILE)" DestinationFolder="$(OutDir)BgBlur" SkipUnchangedFiles="true" />
+  </Target>
+</Project>

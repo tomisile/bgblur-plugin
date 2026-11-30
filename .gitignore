@@ -1,0 +1,21 @@
+# Build output and test results (recreated by build.ps1 / tools\build_mattetest.ps1)
+build/
+
+# AI model weights: download separately (see models/README.md); large binary, GPL-3.0 licensed upstream
+models/*.onnx
+
+# Visual Studio per-user / cache files
+.vs/
+*.user
+*.suo
+*.aps
+*.VC.db
+*.VC.opendb
+*.ipch
+
+# Claude Code local settings
+.claude/settings.local.json
+
+# OS clutter
+Thumbs.db
+desktop.ini
