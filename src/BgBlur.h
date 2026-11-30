@@ -18,10 +18,10 @@
 #include "AEFX_SuiteHandlerTemplate.h"
 #include "Param_Utils.h"
 
-// Version 1.1.0 (development). Must match AE_Effect_Version in BgBlurPiPL.r:
-// PF_VERSION(1,1,0,PF_Stage_DEVELOP,1) == 557057
+// Version 1.2.0 (development). Must match AE_Effect_Version in BgBlurPiPL.r:
+// PF_VERSION(1,2,0,PF_Stage_DEVELOP,1) == 589825
 #define BGBLUR_MAJOR_VERSION 1
-#define BGBLUR_MINOR_VERSION 1
+#define BGBLUR_MINOR_VERSION 2
 #define BGBLUR_BUG_VERSION   0
 #define BGBLUR_STAGE_VERSION PF_Stage_DEVELOP
 #define BGBLUR_BUILD_VERSION 1
@@ -37,7 +37,8 @@ enum
     BGBLUR_MIX,
     BGBLUR_QUALITY,
     BGBLUR_VIEW,
-    BGBLUR_PROTECT_BOTTOM, // added in 1.1 (kept last so existing clips keep their settings)
+    BGBLUR_PROTECT_BOTTOM, // added in 1.1 (new controls go last so existing clips keep their settings)
+    BGBLUR_USE_GPU,        // added in 1.2
     BGBLUR_NUM_PARAMS
 };
 
@@ -53,6 +54,7 @@ enum
     DISK_ID_QUALITY,
     DISK_ID_VIEW,
     DISK_ID_PROTECT_BOTTOM,
+    DISK_ID_USE_GPU,
 };
 
 // Popup values are 1-based.

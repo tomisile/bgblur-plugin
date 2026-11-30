@@ -29,14 +29,19 @@ static_assert(ORT_API_VERSION == 13, "Compile against the ONNX Runtime 1.13.1 he
 namespace
 {
 
-const wchar_t* kModelFile = L"rvm_mobilenetv3_fp32.onnx";
 
 struct State
 {
     bool attempted = false;
     bool ok = false;
     std::unique_ptr<Ort::Env> env;
-    std::unique_ptr<Ort::Session> session;
+    std::unique_ptr<Ort::Session> session;    // CPU
+    std::unique_ptr<Ort::Session> gpuSession; // DirectML (Intel GPU), created on first use
+    bool gpuTried = false;                    // creation attempted (success or not)
+    bool gpuBroken = false;                   // failed to create or failed while running -> CPU from now on
+    bool smallInput = false;                  // DirectML-ready model (tools\rvm_dml.py): input src_small, output pha_small
+    HMODULE ort = nullptr;
+    std::wstring modelPath;
     std::mutex runMutex; // one inference at a time; ONNX Runtime already uses several threads per run
     long long frameCount = 0;
     // How frames were handled (for the log): continued / short gap / warm-up / fresh start / cached matte.
@@ -117,11 +122,25 @@ bool Load(State& s)
     Ort::Global<void>::api_ = api;
     BgLog("Matting: using ONNX Runtime %s from %s", base->GetVersionString(), Wide2Narrow(ortPath).c_str());
 
-    // 2. The model, in the BgBlur folder next to BgBlur.aex.
-    std::wstring modelPath = PluginDir() + L"\\BgBlur\\" + kModelFile;
-    if (GetFileAttributesW(modelPath.c_str()) == INVALID_FILE_ATTRIBUTES)
+    s.ort = ort;
+
+    // 2. The model, in the BgBlur folder next to BgBlur.aex. Preferred: the DirectML-ready version made by
+    //    tools\rvm_dml.py (runs on the Intel GPU); otherwise the original RVM file (CPU only).
+    //    Test programs can force a file name with the environment variable BGBLUR_MODEL.
+    const std::wstring dir = PluginDir() + L"\\BgBlur\\";
+    std::vector<std::wstring> candidates = {L"rvm_mobilenetv3_bgblur.onnx", L"rvm_mobilenetv3_fp32.onnx"};
+    wchar_t forced[MAX_PATH] = {};
+    if (GetEnvironmentVariableW(L"BGBLUR_MODEL", forced, MAX_PATH) > 0)
+        candidates = {forced};
+    for (const auto& c : candidates)
+        if (GetFileAttributesW((dir + c).c_str()) != INVALID_FILE_ATTRIBUTES)
+        {
+            s.modelPath = dir + c;
+            break;
+        }
+    if (s.modelPath.empty())
     {
-        BgLog("Matting: model not found: %s", Wide2Narrow(modelPath).c_str());
+        BgLog("Matting: no model found in %s", Wide2Narrow(dir).c_str());
         return false;
     }
 
@@ -135,37 +154,62 @@ bool Load(State& s)
     opts.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
     // Do not let ONNX Runtime's threads spin on the CPU while waiting; BgBlur's own work needs those cores.
     opts.AddConfigEntry("session.intra_op.allow_spinning", "0");
+    s.session = std::make_unique<Ort::Session>(*s.env, s.modelPath.c_str(), opts);
 
-    // Device: CPU, or the Intel GPU through DirectML (Premiere's ORT and DirectML.dll include it).
-    // Environment variable BGBLUR_DEVICE=dml|cpu chooses; default is CPU.
-    wchar_t dev[16] = {};
-    GetEnvironmentVariableW(L"BGBLUR_DEVICE", dev, 16);
-    const char* device = "CPU";
-    if (_wcsicmp(dev, L"dml") == 0)
+    Ort::AllocatorWithDefaultOptions alloc;
+    for (size_t i = 0; i < s.session->GetInputCount(); ++i)
+        if (std::string(s.session->GetInputNameAllocated(i, alloc).get()) == "src_small")
+            s.smallInput = true;
+
+    double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    BgLog("Matting: model loaded in %.0f ms (%d CPU threads, %s): %s", ms, threads,
+        s.smallInput ? "DirectML-ready" : "original, CPU only", Wide2Narrow(s.modelPath).c_str());
+    return true;
+}
+
+// DirectML session on the Intel GPU, created on first use. Caller holds runMutex. Returns nullptr (and remembers
+// it) if the GPU cannot be used; BgBlur then stays on the CPU for the rest of the Premiere session.
+Ort::Session* GpuSession(State& s)
+{
+    if (s.gpuSession)
+        return s.gpuSession.get();
+    if (s.gpuTried || s.gpuBroken || !s.smallInput)
+        return nullptr;
+    s.gpuTried = true;
+    try
     {
         using AppendDmlFn = OrtStatus*(ORT_API_CALL*)(OrtSessionOptions*, int);
-        auto appendDml = reinterpret_cast<AppendDmlFn>(GetProcAddress(ort, "OrtSessionOptionsAppendExecutionProvider_DML"));
-        if (appendDml)
+        auto appendDml = reinterpret_cast<AppendDmlFn>(GetProcAddress(s.ort, "OrtSessionOptionsAppendExecutionProvider_DML"));
+        if (!appendDml)
         {
-            opts.DisableMemPattern(); // required by DirectML
-            OrtStatus* st = appendDml(opts, 0);
-            if (st)
-            {
-                BgLog("Matting: DirectML not available (%s) - using CPU", api->GetErrorMessage(st));
-                api->ReleaseStatus(st);
-            }
-            else
-                device = "DirectML (GPU)";
+            BgLog("Matting: this ONNX Runtime has no DirectML - using CPU");
+            s.gpuBroken = true;
+            return nullptr;
         }
-        else
-            BgLog("Matting: this ONNX Runtime has no DirectML entry point - using CPU");
+        auto t0 = std::chrono::steady_clock::now();
+        Ort::SessionOptions opts;
+        opts.SetIntraOpNumThreads(1); // the work happens on the GPU
+        opts.SetExecutionMode(ExecutionMode::ORT_SEQUENTIAL);
+        opts.DisableMemPattern(); // required by DirectML
+        opts.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
+        if (OrtStatus* st = appendDml(opts, 0))
+        {
+            BgLog("Matting: DirectML not available (%s) - using CPU", Ort::GetApi().GetErrorMessage(st));
+            Ort::GetApi().ReleaseStatus(st);
+            s.gpuBroken = true;
+            return nullptr;
+        }
+        s.gpuSession = std::make_unique<Ort::Session>(*s.env, s.modelPath.c_str(), opts);
+        BgLog("Matting: GPU (DirectML) session ready in %.0f ms",
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+        return s.gpuSession.get();
     }
-
-    s.session = std::make_unique<Ort::Session>(*s.env, modelPath.c_str(), opts);
-    double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-    BgLog("Matting: model loaded in %.0f ms on %s (%d CPU threads): %s", ms, device, threads,
-        Wide2Narrow(modelPath).c_str());
-    return true;
+    catch (const Ort::Exception& e)
+    {
+        BgLog("Matting: could not start the GPU session (%s) - using CPU", e.what());
+        s.gpuBroken = true;
+        return nullptr;
+    }
 }
 
 } // namespace
@@ -208,9 +252,13 @@ struct RecState
     }
 };
 
-// One model run. Caller must hold State::runMutex. Updates `state` with the model's new memory and, if alpha is
-// given, writes the matte. Throws Ort::Exception on error (e.g. a memory tensor of the wrong size).
-void RunOnce(State& s, const float* rgb, int w, int h, float ratio, RecState& state, std::vector<float>* alpha)
+// One model run on one session. Updates `state` with the model's new memory and, if alpha is given, writes the
+// matte. Throws Ort::Exception on error (e.g. a memory tensor of the wrong size).
+//   original model : inputs src, r1i..r4i, downsample_ratio -> fgr, pha, r1o..r4o
+//   DirectML-ready : inputs src_small (rgb is already RVM's internal size; ratio unused), r1i..r4i
+//                    -> pha_small, r1o..r4o
+void RunOn(Ort::Session& session, bool smallInput, const float* rgb, int w, int h, float ratio, RecState& state,
+    std::vector<float>* alpha)
 {
     auto mem = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
     int64_t srcShape[] = {1, 3, h, w};
@@ -229,26 +277,58 @@ void RunOnce(State& s, const float* rgb, int w, int h, float ratio, RecState& st
             inputs.push_back(Ort::Value::CreateTensor<float>(
                 mem, state.data[r].data(), state.data[r].size(), state.shape[r].data(), state.shape[r].size()));
     }
-    inputs.push_back(Ort::Value::CreateTensor<float>(mem, &ratio, 1, ratioShape, 1));
+    if (!smallInput)
+        inputs.push_back(Ort::Value::CreateTensor<float>(mem, &ratio, 1, ratioShape, 1));
 
-    const char* inNames[] = {"src", "r1i", "r2i", "r3i", "r4i", "downsample_ratio"};
-    const char* outNames[] = {"fgr", "pha", "r1o", "r2o", "r3o", "r4o"};
-    auto out = s.session->Run(Ort::RunOptions{nullptr}, inNames, inputs.data(), inputs.size(), outNames, 6);
+    const char* inOrig[] = {"src", "r1i", "r2i", "r3i", "r4i", "downsample_ratio"};
+    const char* inSmall[] = {"src_small", "r1i", "r2i", "r3i", "r4i"};
+    const char* outOrig[] = {"fgr", "pha", "r1o", "r2o", "r3o", "r4o"};
+    const char* outSmall[] = {"pha_small", "r1o", "r2o", "r3o", "r4o"};
+    auto out = smallInput
+        ? session.Run(Ort::RunOptions{nullptr}, inSmall, inputs.data(), inputs.size(), outSmall, 5)
+        : session.Run(Ort::RunOptions{nullptr}, inOrig, inputs.data(), inputs.size(), outOrig, 6);
+    const int phaIdx = smallInput ? 0 : 1, recIdx = smallInput ? 1 : 2;
 
     if (alpha)
     {
-        const float* pha = out[1].GetTensorData<float>();
+        const float* pha = out[phaIdx].GetTensorData<float>();
         alpha->assign(pha, pha + static_cast<size_t>(w) * h);
     }
     RecState next;
     for (int r = 0; r < 4; ++r)
     {
-        auto info = out[2 + r].GetTensorTypeAndShapeInfo();
-        const float* d = out[2 + r].GetTensorData<float>();
+        auto info = out[recIdx + r].GetTensorTypeAndShapeInfo();
+        const float* d = out[recIdx + r].GetTensorData<float>();
         next.data[r].assign(d, d + info.GetElementCount());
         next.shape[r] = info.GetShape();
     }
     state = std::move(next);
+}
+
+// One model run on the GPU if wanted and possible, else the CPU. Caller must hold State::runMutex.
+// A GPU failure is logged once, the GPU is switched off for the rest of the session, and the run is redone on
+// the CPU, so a GPU problem never loses a frame.
+void RunOnce(State& s, bool useGpu, const float* rgb, int w, int h, float ratio, RecState& state,
+    std::vector<float>* alpha)
+{
+    if (useGpu)
+        if (Ort::Session* gpu = GpuSession(s))
+        {
+            RecState backup = state;
+            try
+            {
+                RunOn(*gpu, s.smallInput, rgb, w, h, ratio, state, alpha);
+                return;
+            }
+            catch (const Ort::Exception& e)
+            {
+                BgLog("Matting: GPU run failed (%s) - switching to CPU", e.what());
+                s.gpuBroken = true;
+                s.gpuSession.reset();
+                state = std::move(backup);
+            }
+        }
+    RunOn(*s.session, s.smallInput, rgb, w, h, ratio, state, alpha);
 }
 
 void LogFrame(State& s, const char* how, int w, int h, float ratio, double ms)
@@ -376,7 +456,7 @@ void Evict(Cache& c)
 
 } // namespace
 
-bool Matting::ComputeAlpha(const std::vector<float>& rgb, int w, int h, float downsampleRatio, int iterations,
+bool Matting::ComputeAlpha(const std::vector<float>& rgb, int w, int h, float downsampleRatio, int iterations, bool useGpu,
     std::vector<float>& alpha)
 {
     if (!EnsureLoaded())
@@ -390,7 +470,7 @@ bool Matting::ComputeAlpha(const std::vector<float>& rgb, int w, int h, float do
         auto t0 = std::chrono::steady_clock::now();
         RecState state;
         for (int it = 0; it < std::max(1, iterations); ++it)
-            RunOnce(s, rgb.data(), w, h, downsampleRatio, state, it + 1 >= iterations ? &alpha : nullptr);
+            RunOnce(s, useGpu, rgb.data(), w, h, downsampleRatio, state, it + 1 >= iterations ? &alpha : nullptr);
         LogFrame(s, iterations > 1 ? "self warm-up" : "single",
             w, h, downsampleRatio, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
         return true;
@@ -509,8 +589,8 @@ bool Matting::ComputeAlphaTemporal(const FrameRequest& req, std::vector<float>& 
         try
         {
             for (auto& f : warm)
-                RunOnce(s, f.data(), lw, lh, 1.0f, state, nullptr);
-            RunOnce(s, req.rgb->data(), w, h, req.downsampleRatio, state, &alpha);
+                RunOnce(s, req.useGpu, f.data(), lw, lh, 1.0f, state, nullptr);
+            RunOnce(s, req.useGpu, req.rgb->data(), w, h, req.downsampleRatio, state, &alpha);
         }
         catch (const Ort::Exception& e)
         {
@@ -519,11 +599,11 @@ bool Matting::ComputeAlphaTemporal(const FrameRequest& req, std::vector<float>& 
             state = RecState();
             warm.clear();
             start = RecState();
-            RunOnce(s, req.rgb->data(), w, h, req.downsampleRatio, state, &alpha);
+            RunOnce(s, req.useGpu, req.rgb->data(), w, h, req.downsampleRatio, state, &alpha);
         }
         // Nothing earlier to learn from (first frame of a clip): let the model see this frame twice.
         if (start.Empty() && warm.empty() && !req.draft)
-            RunOnce(s, req.rgb->data(), w, h, req.downsampleRatio, state, &alpha);
+            RunOnce(s, req.useGpu, req.rgb->data(), w, h, req.downsampleRatio, state, &alpha);
 
         how = !start.Empty() ? (startFrom == 0 ? "continued from previous frame" : "continued after a short gap")
             : !warm.empty() ? "warm-up on earlier frames" : "fresh start";
@@ -591,4 +671,9 @@ void Matting::CancelReservation(uint64_t clipId, int w, int h, long long frameIn
         frames.erase(it);
         c.cv.notify_all();
     }
+}
+
+bool Matting::UsesSmallInput()
+{
+    return EnsureLoaded() && GetState().smallInput;
 }

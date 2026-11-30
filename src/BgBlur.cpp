@@ -101,6 +101,10 @@ PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*[], PF_
     PF_ADD_FLOAT_SLIDERX("Protect Bottom", 0, 50, 0, 50, 0, PF_Precision_INTEGER, PF_ValueDisplayFlag_PERCENT, 0,
         DISK_ID_PROTECT_BOTTOM);
 
+    // Run the AI model on the Intel GPU (DirectML). Untick to force the CPU, e.g. if the graphics driver misbehaves.
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_CHECKBOX("Use GPU", "Intel GPU (DirectML) for the AI model", TRUE, 0, DISK_ID_USE_GPU);
+
     out_data->num_params = BGBLUR_NUM_PARAMS;
     return PF_Err_NONE;
 }
@@ -174,6 +178,7 @@ PF_Err Render(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef* params[], P
     }
     s.highlight = static_cast<float>(params[BGBLUR_HIGHLIGHT]->u.fs_d.value / 100.0);
     s.protectBottom = static_cast<float>(params[BGBLUR_PROTECT_BOTTOM]->u.fs_d.value / 100.0);
+    s.useGpu = params[BGBLUR_USE_GPU]->u.bd.value != 0;
 
     // Temporal memory: frame number = time / frame duration. Frames are matched by number plus a quick picture
     // comparison (Matting.cpp), not by effect instance: Premiere creates many short-lived copies of the effect

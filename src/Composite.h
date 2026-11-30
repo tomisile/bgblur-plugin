@@ -20,6 +20,7 @@ struct RenderSettings
     float mix = 1.0f;          // 0..1
     float protectBottom = 0;   // 0..1 of the frame height kept sharp
     bool draft = false;
+    bool useGpu = true;        // run the AI model on the Intel GPU (DirectML) when possible
     enum View { Result, Mask, Background } view = Result;
 
     // Temporal memory (milestone 6). When `temporal` is false every frame is processed on its own.

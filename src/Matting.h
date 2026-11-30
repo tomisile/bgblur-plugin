@@ -19,8 +19,13 @@ bool EnsureLoaded();
 //   iterations: how many times to run on this frame, feeding back the model's memory (>= 1).
 //   alpha: receives w * h values, 0 = background, 1 = person.
 // Returns false on error (logged).
-bool ComputeAlpha(const std::vector<float>& rgb, int w, int h, float downsampleRatio, int iterations,
+bool ComputeAlpha(const std::vector<float>& rgb, int w, int h, float downsampleRatio, int iterations, bool useGpu,
     std::vector<float>& alpha);
+
+// True when the loaded model is the DirectML-ready version (tools\rvm_dml.py): it takes the frame already at
+// RVM's internal size (~256 px short side, ratio ignored) and returns the mask at that size. Call after
+// EnsureLoaded().
+bool UsesSmallInput();
 
 // One frame of a clip, for ComputeAlphaTemporal.
 struct FrameRequest
@@ -31,6 +36,7 @@ struct FrameRequest
     int w = 0, h = 0;
     float downsampleRatio = 1.0f;
     bool draft = false;
+    bool useGpu = true; // run on the Intel GPU (DirectML) when possible; falls back to the CPU automatically
     // Fetch an earlier frame of the same clip (framesBack >= 1) as planar RGB 0..1 at fw x fh.
     // Returns false if that frame is not available (e.g. before the start of the clip).
     std::function<bool(int framesBack, int fw, int fh, std::vector<float>& rgb)> fetchEarlier;

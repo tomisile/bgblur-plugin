@@ -351,3 +351,44 @@ Possible next steps (owner to choose, none started):
 - Record in H.264 (36 or 54 Mbps) - less decode CPU in Premiere, more reliable imports.
 - DirectML: rewrite RVM ONNX graph (Resize_3) with Python/onnx tools so Premiere's DirectML 1.9 accepts it.
 - Depth-map blur (Depth Anything V2 Small / MiDaS), computed once per shot.
+
+## DirectML on the Intel GPU (DONE in code 2026-11-30, waiting for owner test in Premiere)
+Repo: https://github.com/tomisile/bgblur-plugin (local git initialised, first commit d848651 by tomisile
+<75077076+tomisile@users.noreply.github.com>, no Claude co-author line - owner's instruction). NOT pushed yet:
+stored GitHub credential is stale; owner will run `cmdkey /delete:git:https://tomisile@github.com` and
+`git push -u origin main` himself. Later changes (DirectML work) are not committed yet.
+Python 3.12.10 installed (winget, user scope); project venv build\pyenv with onnx 1.17.0 + numpy 1.26.4.
+
+Findings:
+- tools\onnxdump.cpp (read-only ONNX dumper). RVM has 7 Resize nodes (opset 12, linear, pytorch_half_pixel):
+  Resize_3 (input shrink by downsample_ratio), Resize_190/220/250/280 (decoder x2, const scales),
+  Resize_332/346 (deep-guided-filter refiner, dynamic sizes to full src size).
+- tools\resize_variants.py + tools\ortrun.cpp: Premiere's DirectML rejects EVERY Resize form (linear/nearest, all
+  coordinate modes, scales/sizes, roi/no roi) with "Exception during initialization ... AbiCustomRegistry";
+  ConvTranspose works.
+- tools\rvm_dml.py -> models\rvm_mobilenetv3_bgblur.onnx: input src_small (frame at RVM's internal size) + r1i..r4i,
+  output pha_small (= Clip(Split_295 mask, 0, 1)) + r1o..r4o. Decoder resizes -> Pad(edge)+depthwise ConvTranspose
+  (bilinear k=[.25,.75,.75,.25], s2, p1)+Slice crop 2 (EXACT: max diff 0 vs Resize on CPU). Refiner removed.
+  Also writes *_ref.onnx (same cut with original Resize) for exactness tests.
+- tools\dmltest.cpp: DirectML vs CPU same model: max diff 3e-5. Model time: original CPU ~120 ms,
+  new CPU ~120-135 ms, new DirectML ~55-60 ms. GPU session creation ~130 ms.
+- Intel driver compiles GPU programs per new input shape the FIRST time ever (seen: 53 s for Final 256x456,
+  5.8 s for Draft 192x340), then caches them on disk (next process: 0.17 s). Shapes are fixed (Final 256 short side,
+  Draft 192, independent of playback resolution), so this pause happens once after install / driver update.
+
+Plugin changes:
+- Matting: loads rvm_mobilenetv3_bgblur.onnx if present (else original; BGBLUR_MODEL overrides for tests),
+  detects "src_small" input; CPU session + lazily created GPU (DirectML) session; RunOnce(useGpu): GPU failure is
+  logged, GPU disabled for the session, frame re-run on CPU. BGBLUR_DEVICE env var removed.
+- Composite: with the new model, model input = 256 px short side (Draft 192), ratio 1; mask refined only by
+  BgBlur's guided upscale. New param "Use GPU" (checkbox, default on, DISK_ID 9, appended); version 1.2.0 (589825).
+- vcxproj MODEL_FILE = models\rvm_mobilenetv3_bgblur.onnx; build.ps1 generates it via build\pyenv if missing.
+Quality (4K test frame): final result vs old pipeline mean diff 0.054 levels; mask 5.7% of values differ > 4
+levels - outline slightly softer (right side of head) without RVM's refiner. Mask Grow/Shrink -2 can tighten.
+Bench (5 threads, 60 frames, alternating): GPU 3.46 / 3.39 fps vs CPU 2.76 / 3.14 fps (~14 min per 2-min video
+in the bench; real Premiere should gain more because the CPU is freed for decode/encode).
+
+Owner test of DirectML build (2026-11-30 17:43): log "GPU (DirectML) session ready in 1162 ms", no CPU fallback,
+model ~60-80 ms per frame in Premiere. 10 s range exported in 1:09 (was 1:24 CPU) = ~3.5 fps =>
+~13.5 min per 2-min 4K video. TARGET (< ~15 min) MET.
+Git rule recorded in CLAUDE.md ("Git (owner's rules)") and Claude memory: never add Co-Authored-By Claude lines.

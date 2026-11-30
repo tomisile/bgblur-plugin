@@ -338,6 +338,7 @@ static int Bench(const std::vector<uint8_t>& base, int w, int h, int threads, in
             {
                 RenderSettings s;
                 s.view = RenderSettings::Result; s.blurAmount = 20; s.protectBottom = 0.11f;
+                s.useGpu = getenv("BGBLUR_NO_GPU") == nullptr;
                 s.temporal = true; s.frameIndex = 1000 + k;
                 auto& in = variants[k % 6];
                 s.fetchEarlier = [&](int back, int fw, int fh, std::vector<float>& rgb) {
@@ -428,6 +429,7 @@ int main(int argc, char** argv)
     dst.data = out.data();
 
     RenderSettings s;
+    s.useGpu = getenv("BGBLUR_NO_GPU") == nullptr;
     s.scale = scale;
     const struct { RenderSettings::View v; float protect; bool draft; const char* file; } views[] = {
         {RenderSettings::Mask, 0.0f, false, "out_mask.ppm"}, {RenderSettings::Result, 0.0f, false, "out_result.ppm"},

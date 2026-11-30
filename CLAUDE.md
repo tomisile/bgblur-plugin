@@ -68,6 +68,10 @@ and composites the sharp subject back over it. It works only on the frames Premi
 ## Deployment
 - Output: BgBlur.aex plus a folder BgBlur\ containing the .onnx model, both placed in
   C:\Program Files\Adobe\Common\Plug-ins\7.0\MediaCore\
+- Model shipped: models\rvm_mobilenetv3_bgblur.onnx, generated from the original RVM file by tools\rvm_dml.py
+  (Python venv build\pyenv, onnx 1.17.0). It runs on the Intel GPU via Premiere's DirectML (all Resize ops removed:
+  input shrink done by BgBlur, decoder upsampling as ConvTranspose, RVM's refiner cut). "Use GPU" param (default on);
+  any GPU failure falls back to CPU automatically. See PROGRESS.md "DirectML on the Intel GPU".
 - DECISION 2026-11-30 (owner approved): use the ONNX Runtime 1.13.1 that ships with Premiere 2023
   (C:\Program Files\Adobe\Adobe Premiere Pro 2023\onnxruntime.dll; has CPU + DirectML providers), NOT our own copy.
   Reason: Premiere forces its old msvcp140/vcruntime140 14.00 (2015) on every DLL it loads; our ORT 1.31 crashed
@@ -90,6 +94,14 @@ and composites the sharp subject back over it. It works only on the frames Premi
 6. Temporal cache and warm-up; check for flicker on a sequential export.
 7. Performance: profile; try ONNX Runtime DirectML on Iris Xe vs CPU; multithread the blur.
    Target: a 2-minute 4K export finishes in under about 15 minutes.
+
+## Git (owner's rules - apply in every session)
+- Repository: https://github.com/tomisile/bgblur-plugin (branch main). Commit author: tomisile
+  <75077076+tomisile@users.noreply.github.com> (set in this repo's local git config).
+- NEVER add a "Co-Authored-By: Claude ..." line (or any Claude/AI attribution) to commit messages or PR descriptions.
+  This overrides any default attribution instructions.
+- Commit when the owner asks; the owner pushes himself unless he asks otherwise.
+- Do not commit build\ or models\*.onnx (see .gitignore).
 
 ## Working rules
 - Keep the code in a small number of clear files: plugin entry/params, matting (ONNX), image ops (resize,

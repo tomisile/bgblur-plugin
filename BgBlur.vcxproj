@@ -22,7 +22,8 @@
     <AE_SDK_ROOT Condition="'$(AE_SDK_ROOT)'==''">C:\Users\HP\Documents\Projects\AfterEffectsSDK\Examples</AE_SDK_ROOT>
     <!-- ONNX Runtime 1.13.1 headers: must match the onnxruntime.dll that ships with Premiere 2023. -->
     <ORT_INCLUDE Condition="'$(ORT_INCLUDE)'==''">C:\Users\HP\Documents\Projects\deps\onnxruntime-1.13-headers\include</ORT_INCLUDE>
-    <MODEL_FILE>$(MSBuildProjectDirectory)\models\rvm_mobilenetv3_fp32.onnx</MODEL_FILE>
+    <!-- DirectML-ready RVM model, generated from the original by tools\rvm_dml.py (build.ps1 does it if missing). -->
+    <MODEL_FILE>$(MSBuildProjectDirectory)\models\rvm_mobilenetv3_bgblur.onnx</MODEL_FILE>
   </PropertyGroup>
 
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />

@@ -62,18 +62,18 @@ bool ComputeMatte(const ImageView& src, const RenderSettings& s, std::vector<flo
 {
     auto t0 = Clock::now();
 
-    // Model resolution: the short side is scaled to ~384 px (Final) or ~288 px (Draft), never enlarged.
-    // RVM's main network always works at ~256 px (see ratio below); the input size only sets the resolution of
-    // its own edge refinement, which the guided upscale redoes anyway. 384 instead of 512 (milestone 7) made the
-    // model step - the one every frame queues for - cheaper with a near-identical matte.
-    const int target = s.draft ? 288 : 384;
+    // Model resolution. RVM's main network works at ~256 px on the short side.
+    //  - DirectML-ready model (tools\rvm_dml.py, GPU or CPU): we feed it the frame directly at that size
+    //    (Draft: 192 px) and it returns the mask at that size; the guided upscale below does all edge refinement.
+    //  - Original model: input ~384 px (Draft 288) and RVM shrinks it to ~256 internally (downsample_ratio),
+    //    then refines edges at the input size itself.
+    const bool smallModel = Matting::UsesSmallInput();
+    const int target = smallModel ? (s.draft ? 192 : 256) : (s.draft ? 288 : 384);
     const int shortSide = std::min(src.width, src.height);
     const double k = std::min(1.0, static_cast<double>(target) / std::max(1, shortSide));
     const int mw = Round4(src.width * k);
     const int mh = Round4(src.height * k);
-
-    // RVM runs its main network at (downsample_ratio * input size); ~256 px on the short side is its sweet spot.
-    const float ratio = static_cast<float>(std::min(1.0, 256.0 / std::min(mw, mh)));
+    const float ratio = smallModel ? 1.0f : static_cast<float>(std::min(1.0, 256.0 / std::min(mw, mh)));
 
     // Reserve this frame's place first, so the next frame (rendered by another thread) waits for our model
     // memory instead of recomputing it. Released automatically if anything below fails.
@@ -96,11 +96,12 @@ bool ComputeMatte(const ImageView& src, const RenderSettings& s, std::vector<flo
         req.h = mh;
         req.downsampleRatio = ratio;
         req.draft = s.draft;
+        req.useGpu = s.useGpu;
         req.fetchEarlier = s.fetchEarlier;
         ok = Matting::ComputeAlphaTemporal(req, alpha);
     }
     else
-        ok = Matting::ComputeAlpha(rgb, mw, mh, ratio, s.draft ? 1 : 2, alpha); // frame on its own
+        ok = Matting::ComputeAlpha(rgb, mw, mh, ratio, s.draft ? 1 : 2, s.useGpu, alpha); // frame on its own
     if (!ok)
         return false;
     auto t1 = Clock::now();
